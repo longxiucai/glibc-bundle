@@ -14,7 +14,13 @@ fn main() {
         eprintln!("usage: glibc-bundle <program|appimage|bundle> [args...] | glibc-bundle build <program> <output.bundle> | glibc-bundle appimage <appimage> <output.bundle> | glibc-bundle run <bundle> [args...]");
         process::exit(0);
     }
-    let values = load_env();
+    let values = match load_env() {
+        Ok(values) => values,
+        Err(error) => {
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    };
     let runtime = resolve_runtime(
         &values,
         "GLIBC_BUNDLE_RUNTIME",

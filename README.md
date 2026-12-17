@@ -5,7 +5,7 @@ Run modern Linux binaries and AppImages on old glibc.
 `glibc-bundle` packs a dynamic ELF executable — or an entire **AppImage** — together with a
 matching glibc runtime into **one file** you can copy to any machine. No root, no system
 libraries touched, no container runtime, no FUSE. The payload is verified with CRC32 and
-extracted into a content-addressed cache on first run.
+extracted into the user's content-addressed cache on first run.
 
 [English](#english) · [中文](#%E4%B8%AD%E6%96%87)
 
@@ -199,7 +199,8 @@ per-package rules:
 
 | Variable | Meaning |
 | --- | --- |
-| `GLIBC_BUNDLE_HOME` | Unpack cache, default `.glibc-bundle`. |
+| `GLIBC_BUNDLE_HOME` | Unpack cache; default `$XDG_CACHE_HOME/glibc-bundle` or `$HOME/.cache/glibc-bundle`. |
+| `GLIBC_BUNDLE_CONFIG` | Optional config file for the installed tool. Unlike build scripts, the tool never reads `./.env`, so a random working directory cannot inject settings. |
 | `GLIBC_BUNDLE_RUNTIME` | x86_64 CLI runtime directory. |
 | `GLIBC_BUNDLE_RUNTIME_AARCH64` | aarch64 CLI runtime directory. |
 | `GLIBC_BUNDLE_APPIMAGE_RUNTIME` | GUI runtime used to unpack x86_64 AppImages. |
@@ -212,8 +213,9 @@ per-package rules:
 | `GLIBC_BUNDLE_EXTRA_LIBS` | Extra libraries to place in `program-libs/`. |
 | `GLIBC_BUNDLE_DLOPEN_REDIRECT` | `from=to` redirects, `|`-separated; `{ROOT}` supported. |
 
-Environment is read from the environment first, then `.env` (see `.env.example`); relative
-paths resolve against the project root.
+Runtime configuration is read from the environment, then from the file named by
+`GLIBC_BUNDLE_CONFIG`; relative paths resolve against the current directory. Build scripts
+still read the repository's `.env`/`.env.example`, which affects export/build time only.
 
 ## Test coverage
 

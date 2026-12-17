@@ -87,22 +87,34 @@ fn read_u64(data: &[u8], offset: usize) -> io::Result<u64> {
     Ok(u64::from_le_bytes(data.get(offset..end).ok_or_else(|| invalid("short data"))?.try_into().unwrap()))
 }
 
-pub fn load_env() -> BTreeMap<String, String> {
+pub fn load_env() -> io::Result<BTreeMap<String, String>> {
     let mut values = env::vars().collect::<BTreeMap<_, _>>();
-    if let Ok(text) = fs::read_to_string(".env") {
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches("export ");
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((key, value)) = line.split_once('=') {
-                values.entry(key.trim().to_string()).or_insert_with(|| {
-                    value.trim().trim_matches(|character| character == '"' || character == '\'').to_string()
-                });
-            }
+    if let Some(path) = env::var_os("GLIBC_BUNDLE_CONFIG") {
+        for (key, value) in parse_env_file(&path)? {
+            values.entry(key).or_insert(value);
         }
     }
-    values
+    Ok(values)
+}
+
+fn parse_env_file(path: &std::ffi::OsStr) -> io::Result<BTreeMap<String, String>> {
+    let text = fs::read_to_string(path).map_err(|error| {
+        io::Error::new(io::ErrorKind::Other, format!("cannot read config file {}: {error}", path.to_string_lossy()))
+    })?;
+    let mut values = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches("export ");
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            values.insert(
+                key.trim().to_string(),
+                value.trim().trim_matches(|character| character == '"' || character == '\'').to_string(),
+            );
+        }
+    }
+    Ok(values)
 }
 
 pub fn project_root() -> PathBuf {
@@ -156,12 +168,30 @@ pub fn embedded_appimage_runtime(machine: u16) -> &'static [u8] {
 }
 
 fn cache_root(values: &BTreeMap<String, String>) -> PathBuf {
-    let cache = PathBuf::from(values.get("GLIBC_BUNDLE_HOME").map(String::as_str).unwrap_or(".glibc-bundle"));
+    let cache = match values.get("GLIBC_BUNDLE_HOME") {
+        Some(cache) => PathBuf::from(cache),
+        None => {
+            if let Some(cache) = env::var_os("XDG_CACHE_HOME") {
+                let cache = PathBuf::from(cache).join("glibc-bundle");
+                return cache;
+            }
+            if let Some(home) = env::var_os("HOME") {
+                return PathBuf::from(home).join(".cache/glibc-bundle");
+            }
+            PathBuf::from(".glibc-bundle")
+        }
+    };
     if cache.is_absolute() {
         cache
     } else {
         env::current_dir().unwrap_or_else(|_| ".".into()).join(cache)
     }
+}
+
+fn create_cache(cache: &Path) -> io::Result<()> {
+    fs::create_dir_all(cache).map_err(|error| {
+        io::Error::new(io::ErrorKind::Other, format!("cannot create cache {}: {error}", cache.display()))
+    })
 }
 
 fn unpack_embedded(blob: &[u8], destination: &Path) -> io::Result<()> {
@@ -471,10 +501,9 @@ pub fn run_any(
         return run(input, arguments);
     }
 
-    let values = load_env();
-    let cache = PathBuf::from(values.get("GLIBC_BUNDLE_HOME").map(String::as_str).unwrap_or(".glibc-bundle"));
-    let cache = if cache.is_absolute() { cache } else { env::current_dir()?.join(cache) }.join("run-cache");
-    fs::create_dir_all(&cache)?;
+    let values = load_env()?;
+    let cache = cache_root(&values).join("run-cache");
+    create_cache(&cache)?;
     let bundle = cache.join(format!("{}.bundle", cache_key(input)?));
     if !bundle.is_file() {
         let staged = cache.join(format!("{}.bundle.tmp", cache_key(input)?));
@@ -555,7 +584,7 @@ fn discover_dependencies(
         }
     }
 
-    let values = load_env();
+    let values = load_env()?;
     let mut global_dirs = Vec::new();
     if let Some(parent) = executable.parent() {
         global_dirs.push(parent.to_path_buf());
@@ -707,7 +736,7 @@ pub fn build(runtime: &Path, executable: &Path, output: &Path) -> io::Result<()>
         }
     }
     let mut dependencies = discover_dependencies(runtime, &executable, &program_elf)?;
-    let values = load_env();
+    let values = load_env()?;
     if let Some(extra_libs) = values.get("GLIBC_BUNDLE_EXTRA_LIBS") {
         for extra_lib in extra_libs.split(':') {
             if extra_lib.is_empty() {
@@ -946,7 +975,7 @@ fn write_bundle(launcher: &[u8], sources: &[(String, Source)], output: &Path) ->
  * GLIBC_BUNDLE_APPIMAGE_EXTRACT=self|native|auto 可强制前两种策略，便于排障。
  */
 fn extract_appimage(runtime: &Path, appimage: &Path, destination: &Path) -> io::Result<PathBuf> {
-    let strategy = load_env()
+    let strategy = load_env()?
         .get("GLIBC_BUNDLE_APPIMAGE_EXTRACT")
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_else(|| String::from("auto"));
@@ -1754,7 +1783,7 @@ fn appimage_build_inner(runtime: &Path, appimage: &Path, output: &Path, temporar
      * `bad option: --no-sandbox`，看起来像包的兼容性问题，其实是环境变量造成的。
      */
     if !desktop_arguments.is_empty() {
-        let enabled = load_env()
+        let enabled = load_env()?
             .get("GLIBC_BUNDLE_APPIMAGE_DESKTOP_ARGS")
             .map(|value| {
                 let value = value.trim().to_ascii_lowercase();
@@ -1788,7 +1817,7 @@ fn appimage_build_inner(runtime: &Path, appimage: &Path, output: &Path, temporar
      * 一定是宿主架构的运行时，而嵌进去的必须是 aarch64 的 loader + glibc，否则 bundle
      * 看着建好了，到目标机上才以“无法执行二进制文件”爆掉，很难反查。
      */
-    let values = load_env();
+    let values = load_env()?;
     let runtime = {
         let tooling_machine = runtime_architecture(runtime)?;
         if tooling_machine == 0 || tooling_machine == entry_machine {
@@ -2133,9 +2162,9 @@ fn patch_runtime_executables(root: &Path, loader: &Path) -> io::Result<()> {
 }
 
 pub fn run(executable: &Path, arguments: &[String]) -> io::Result<()> {
-    let values = load_env();
-    let cache = PathBuf::from(values.get("GLIBC_BUNDLE_HOME").map(String::as_str).unwrap_or(".glibc-bundle"));
-    let cache = if cache.is_absolute() { cache } else { env::current_dir()?.join(cache) };
+    let values = load_env()?;
+    let cache = cache_root(&values);
+    create_cache(&cache)?;
     let mut file = fs::File::open(executable)?;
     let entries = parse_bundle(&mut file)?;
     let manifest =
@@ -2368,6 +2397,47 @@ mod tests {
     #[test]
     fn env_parser_handles_quotes() {
         assert_eq!("'value'".trim_matches(|character| character == '"' || character == '\''), "value");
+    }
+
+    #[test]
+    fn current_directory_dot_env_is_not_loaded() {
+        let previous = env::current_dir().unwrap();
+        let root = env::temp_dir().join(format!("gb-env-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".env"), "GLIBC_BUNDLE_HOME=/tmp/glibc-bundle-test\n").unwrap();
+        env::set_current_dir(&root).unwrap();
+        let values = load_env().unwrap();
+        assert!(!values.contains_key("GLIBC_BUNDLE_HOME"));
+        env::set_current_dir(previous).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_defaults_to_user_cache_directory() {
+        let original_home = env::var_os("HOME");
+        let original_xdg = env::var_os("XDG_CACHE_HOME");
+        let home = env::temp_dir().join(format!("gb-home-{}", process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        env::set_var("HOME", &home);
+        env::remove_var("XDG_CACHE_HOME");
+        let values = BTreeMap::new();
+        assert_eq!(cache_root(&values), home.join(".cache/glibc-bundle"));
+        env::set_var("XDG_CACHE_HOME", home.join("xdg"));
+        assert_eq!(cache_root(&values), home.join("xdg/glibc-bundle"));
+        let mut configured = BTreeMap::new();
+        configured.insert("GLIBC_BUNDLE_HOME".to_string(), home.join("custom").to_string_lossy().into_owned());
+        assert_eq!(cache_root(&configured), home.join("custom"));
+        if let Some(value) = original_xdg {
+            env::set_var("XDG_CACHE_HOME", value);
+        } else {
+            env::remove_var("XDG_CACHE_HOME");
+        }
+        if let Some(value) = original_home {
+            env::set_var("HOME", value);
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
