@@ -400,10 +400,7 @@ fn trailer_offset(data: &[u8]) -> Option<u64> {
  * 方式也不会失败。任何候选都必须通过超级块校验，猜错最多是白读 96 字节。
  */
 pub fn find_payload(path: &Path) -> io::Result<Option<Superblock>> {
-    let length = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return Err(error),
-    };
+    let length = std::fs::metadata(path)?.len();
 
     let mut head = vec![0u8; 8 * 1024];
     let mut file = File::open(path)?;
@@ -504,7 +501,9 @@ mod tests {
         let gap = (4096 - (phdr_end as usize % 4096)) + 64;
         let mut data = runtime.clone();
         data.resize(phdr_end as usize, 0);
-        data.extend(std::iter::repeat(0).take(gap));
+        // 用 resize 而不是 repeat().take()：clippy 建议的 std::iter::repeat_n 要 Rust
+        // 1.82，而内嵌运行时的构建容器是发行版自带的 1.75，写了就编不过。
+        data.resize(data.len() + gap, 0);
         data.extend_from_slice(&image);
         std::fs::write(&path, &data).unwrap();
         let head = &data[..8192.min(data.len())];

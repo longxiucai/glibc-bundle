@@ -56,7 +56,7 @@ impl Source {
     fn size(&self) -> io::Result<u64> {
         match self {
             Source::File(path) => Ok(fs::metadata(path)?.len()),
-            Source::Symlink(target) => Ok(target.to_string_lossy().as_bytes().len() as u64),
+            Source::Symlink(target) => Ok(target.to_string_lossy().len() as u64),
         }
     }
 }
