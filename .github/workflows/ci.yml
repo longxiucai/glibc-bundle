@@ -10,6 +10,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 普通 commit 只跑 x86_64 基础测试；ARM、lint、脚本语法和 Docker 镜像按 job 级
+# paths 过滤。文档/README 改动不会触发这些 job。
+
 permissions:
   contents: read
 
@@ -18,14 +21,8 @@ env:
 
 jobs:
   check:
-    name: Lint & test (${{ matrix.os }})
-    # ubuntu-24.04-arm 只在**公开仓库**可用（免费）；仓库一旦设为 private，这个 label
-    # 会直接让 job 失败。私有化时把该档删掉，或改用 arm64 larger runner。
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+    name: Test (x86_64)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -46,8 +43,33 @@ jobs:
           cargo build --release --bin glibc-bundle-launcher --no-default-features
           file target/release/glibc-bundle-launcher
 
+  check-arm:
+    name: Test (aarch64)
+    # 只在 Rust/构建输入变化时跑；README、脚本说明等改动不需要消耗 ARM runner。
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "scripts/**"
+      - "env/**"
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit tests (no embedded runtime)
+        run: cargo test --release --no-default-features
+      - name: Unit tests (default features)
+        run: cargo test --release
+
   lint:
     name: Style & lints (advisory)
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
     runs-on: ubuntu-latest
     # rustfmt/clippy verdicts drift with the toolchain version: this tree is formatted and
     # lint-clean under rustfmt 1.7 / clippy 1.75 (see rustfmt.toml), while CI runs whatever
@@ -67,6 +89,8 @@ jobs:
 
   scripts:
     name: Shell syntax
+    paths:
+      - "scripts/**"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +104,9 @@ jobs:
 
   docker-runtime:
     name: Runtime images build (Docker)
+    paths:
+      - "env/**"
+      - "scripts/**"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
