@@ -11,21 +11,25 @@
 #include <unistd.h>
 
 /*
- * glibc 2.34 把 dlopen/dlsym 从 libdl 并进了 libc，同时给它们加了新的版本节点；
- * 直接引用会让 shim 依赖 GLIBC_2.34。而 shim 是要被 **宿主** loader 预加载的
- * （AppRun 是 `#!/bin/sh` 脚本时，起脚本的是宿主 libc），旧宿主没有这个节点就会
- * 当场失败：`version 'GLIBC_2.34' not found (required by libgb_exec.so)`。
- * 所以两个架构都把 dlsym 钉回各自最老的版本节点：x86_64 是 2.2.5，
- * aarch64 的基线版本节点是 2.17（该架构从 2.17 起，没有更早的）。
- * 此前这里只处理了 __x86_64__，注释还断言“aarch64 只有一个版本、无需固定”——
- * 错，arm 上的 shim 因此绑到了 2.34，在 glibc 2.28 的 Kylin V10 aarch64 真机上
- * 打包任何脚本式 AppImage 都跑不起来。qemu 里跑不出来，因为模拟容器用的是
- * Ubuntu 24.04 的 2.39，节点是齐的。
+ * shim 里的 dlsym 引用必须落在 **libdl.so.2** 上，不能落在 libc.so.6：
+ * 老宿主（glibc < 2.34，例如 Kylin V10 的 2.28）只在 libdl 里导出 dlsym，
+ * libc.so.6 里一个都没有。写成 libc 归属时懒加载能靠 ld.so 跨库回退侥幸解析，
+ * 但只要子进程是 full-RELRO（自带 DF_BIND_NOW）或调用方设了 LD_BIND_NOW，
+ * 启动即解析就会报
+ *   relocation error: symbol dlsym version GLIBC_2.17 not defined in file libc.so.6
+ * 子进程直接 127 死掉——真机上就是 bundle 里的 appstream-util 挂在这里。
+ *
+ * x86_64 靠 `.symver dlsym,dlsym@GLIBC_2.2.5` 天然落在 libdl 上，所以没这个症状。
+ * aarch64 最老的版本节点（2.17）随 Ubuntu 24.04 一起被并进了 libc，钉它等于钉错文件；
+ * 这里改成**不带版本**引用，并强制保留 libdl.so.2 的 DT_NEEDED（新版 libdl 只是
+ * 几个符号的转发壳，链接器会当已满足而丢弃，所以必须 --no-as-needed -l:libdl.so.2）。
+ * 不带版本 + libdl 先入库，解析结果与 x86_64 等价：老宿主拿到 libdl 的 2.17 实现，
+ * 新宿主拿到 libc 的实现。
  */
 #if defined(__x86_64__)
 __asm__(".symver dlsym,dlsym@GLIBC_2.2.5");
 #elif defined(__aarch64__)
-__asm__(".symver dlsym,dlsym@GLIBC_2.17");
+__asm__(".symver dlsym,dlsym@");
 #endif
 
 typedef int (*execve_fn)(const char *, char *const[], char *const[]);

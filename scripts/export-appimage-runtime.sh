@@ -120,17 +120,35 @@ export_one() {
         cp -L "/lib/$MULTIARCH/$library" "/runtime/lib/$library"
       done
       loader=$(ldd --version | sed -n "1p" | grep -oE "[0-9.]+$")
-      gcc -shared -fPIC -O2 /shim.c -o /runtime/lib/libgb_exec.so -Wl,--no-as-needed -ldl -Wl,--as-needed
+      # 这段在容器里执行，宿主侧的 $arch 在这里不可见，用传进来的 ARCH_NAME。
+      if [ "$ARCH_NAME" = aarch64 ]; then
+        # aarch64 必须用 -l:libdl.so.2 显式钉住 DT_NEEDED：见 exec-shim.c 的注释。
+        # x86_64 保持原写法（真机已验证 eager 绑定可用），换 flags 会让它整体需求从
+        # GLIBC_2.4 漂到 2.14，没有收益只有风险。
+        gcc -shared -fPIC -O2 /shim.c -o /runtime/lib/libgb_exec.so -Wl,--no-as-needed -l:libdl.so.2
+      else
+        gcc -shared -fPIC -O2 /shim.c -o /runtime/lib/libgb_exec.so -Wl,--no-as-needed -ldl -Wl,--as-needed
+      fi
       # libgb_exec.so 是被**宿主** loader 预加载的（AppRun 是 #!/bin/sh 这类脚本时尤其），
       # 所以它自己绝不能要求比老宿主更新的 glibc 版本：否则打包机上一路绿灯，
       # 只有到了目标机上才表现为 version GLIBC_2.34 not found。
       # 真机回归就是这么抓到的：aarch64 少了 .symver 固定，shim 绑到 dlsym@GLIBC_2.34，
       # 在 glibc 2.28 的 Kylin V10 aarch64 上任何脚本式 AppImage 都起不来。
+      # 只校验版本号不够：真机上炸的形态是“版本合法(2.17)但归属文件写成 libc.so.6”。
+      # glibc < 2.34 的宿主只在 libdl.so.2 里导出 dlsym（Kylin 2.28 的 libc.so.6 里是 0 个），
+      # 归属错文件时懒加载能靠 ld.so 跨库回退侥幸活，full-RELRO 子进程一启动就
+      # relocation error → 127（bundle 里的 appstream-util 就是这么死的）。所以两条都查：
+      # 版本上限 + libdl.so.2 必须在 DT_NEEDED 里。
       shim_max=$(LC_ALL=C objdump -T /runtime/lib/libgb_exec.so | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -1)
       if [ -z "$shim_max" ]; then echo "cannot read GLIBC versions from /runtime/lib/libgb_exec.so" >&2; exit 1; fi
       if [ "$(printf "%s\n%s\n" "$shim_max" GLIBC_2.17 | sort -uV | tail -1)" != "GLIBC_2.17" ]; then
         echo "libgb_exec.so requires $shim_max but is preloaded by the host loader: it must" >&2
         echo "stay within GLIBC_2.17 or old hosts will refuse to start every bundle" >&2
+        exit 1
+      fi
+      if ! LC_ALL=C readelf -dW /runtime/lib/libgb_exec.so | grep -q "Shared library: \[libdl.so.2\]"; then
+        echo "libgb_exec.so does not require libdl.so.2: on hosts older than glibc 2.34 dlsym" >&2
+        echo "only exists there, so the shim would fail to load under eager binding" >&2
         exit 1
       fi
       cat > /runtime/manifest.txt <<MANIFEST

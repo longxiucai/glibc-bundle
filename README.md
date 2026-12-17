@@ -240,11 +240,12 @@ restoration, and symlink-escape safety.
   What is still **not** tested on ARM silicon: a large Electron/GPU arm64 application — the
   arm64 GUI runtime's library set was built from x86_64 package names and only checked
   mechanically, so treat heavyweight arm64 GUI apps as unverified.
-- **`LD_BIND_NOW=1` breaks the `LD_PRELOAD` shim on hosts older than glibc 2.34.** The shim
-  pins `dlsym` to the oldest version node its build platform exposes, which is `libc.so.6`
-  on Ubuntu 24.04; a pre-2.34 host defines that node in `libdl.so.2` instead, so the version
-  attribution only resolves under lazy binding (the default). Bundles run normally with the
-  loader's default binding, but do not force eager binding when launching one.
+- **Eager binding is covered.** The shim's `dlsym` reference must resolve against
+  `libdl.so.2`, because hosts older than glibc 2.34 do not export `dlsym` from `libc.so.6`
+  at all. Lazy binding hides a wrong attribution through the loader's cross-library
+  fallback, but full-RELRO child binaries (which carry `DF_BIND_NOW` themselves) resolve at
+  startup and die with a relocation error, so `LD_BIND_NOW=1` and bundled subprocesses are
+  both exercised on an old aarch64 host.
 - **This fixes a glibc/runtime version gap, not a missing graphics stack.** X11/Wayland,
   D-Bus, fonts, GPU drivers and services such as `usbmuxd` still have to exist on the host.
 - **AppImage support is best-effort by design.** Packages that mount themselves, require a
