@@ -51,6 +51,8 @@ jobs:
 
   check:
     name: Test (x86_64)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
