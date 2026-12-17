@@ -10,8 +10,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# 普通 commit 只跑 x86_64 基础测试；ARM、lint、脚本语法和 Docker 镜像按 job 级
-# paths 过滤。文档/README 改动不会触发这些 job。
+# 普通 commit 只跑 x86_64 基础测试；ARM、lint、脚本语法和 Docker 镜像按变更
+# 过滤。文档/README 改动不会触发这些 job。
 
 permissions:
   contents: read
@@ -20,6 +20,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      scripts: ${{ steps.filter.outputs.scripts }}
+      env: ${{ steps.filter.outputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - "src/**"
+              - "tests/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "build.rs"
+            scripts:
+              - "scripts/**"
+            env:
+              - "env/**"
+
   check:
     name: Test (x86_64)
     runs-on: ubuntu-latest
@@ -46,14 +75,8 @@ jobs:
   check-arm:
     name: Test (aarch64)
     # 只在 Rust/构建输入变化时跑；README、脚本说明等改动不需要消耗 ARM runner。
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
-      - "scripts/**"
-      - "env/**"
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -65,11 +88,8 @@ jobs:
 
   lint:
     name: Style & lints (advisory)
-    paths:
-      - "src/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     # rustfmt/clippy verdicts drift with the toolchain version: this tree is formatted and
     # lint-clean under rustfmt 1.7 / clippy 1.75 (see rustfmt.toml), while CI runs whatever
@@ -89,8 +109,8 @@ jobs:
 
   scripts:
     name: Shell syntax
-    paths:
-      - "scripts/**"
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,9 +124,8 @@ jobs:
 
   docker-runtime:
     name: Runtime images build (Docker)
-    paths:
-      - "env/**"
-      - "scripts/**"
+    needs: changes
+    if: needs.changes.outputs.env == 'true' || needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
