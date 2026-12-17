@@ -1,0 +1,4 @@
+# 保持仓库现有的紧凑排版风格：行长放宽，避免 rustfmt 把大量既有代码拆行。
+max_width = 120
+use_small_heuristics = "Max"
+edition = "2021"

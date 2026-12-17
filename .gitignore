@@ -1,0 +1,23 @@
+# 本机配置与代理，不进仓库
+/.env
+/.vscode/
+
+# 构建产物与解包缓存
+/target/
+/.glibc-bundle/
+*.bundle
+
+# 运行时用脚本从 Docker 导出，体积大且受上游许可证约束，不进仓库
+/env/runtime/
+
+# 测试用的编译产物（只保留 .c 源文件）
+/tests/build/*
+!/tests/build/*.c
+
+# 本地校验产生的临时日志
+/.fmt.log
+/.clippy.log
+/.tools.log
+
+# AppImage 自带运行时解包出来的目录（手动 --appimage-extract 时产生）
+/squashfs-root/

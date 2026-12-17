@@ -1,0 +1,92 @@
+name: CI
+
+# 运行时目录（env/runtime/）体积大且受上游发行版许可证约束，不入库，所以这里只跑
+# 不需要 Docker 的部分：库单元测试、启动器编译。真正带运行时内嵌的产物由
+# .github/workflows/release.yml 在 Docker 里构建。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Lint & test (${{ matrix.os }})
+    # ubuntu-24.04-arm 只在**公开仓库**可用（免费）；仓库一旦设为 private，这个 label
+    # 会直接让 job 失败。私有化时把该档删掉，或改用 arm64 larger runner。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # 没有 env/runtime 时 build.rs 只内嵌空 blob，测试覆盖的是纯逻辑
+      # （squashfs 定位、manifest、权限位、符号链接安全），不需要运行时。
+      - name: Unit tests (no embedded runtime)
+        run: cargo test --release --no-default-features
+
+      - name: Unit tests (default features)
+        run: cargo test --release
+
+      - name: Static launcher builds without a runtime
+        run: |
+          cargo build --release --bin glibc-bundle-launcher --no-default-features
+          file target/release/glibc-bundle-launcher
+
+  lint:
+    name: Style & lints (advisory)
+    runs-on: ubuntu-latest
+    # rustfmt/clippy verdicts drift with the toolchain version: this tree is formatted and
+    # lint-clean under rustfmt 1.7 / clippy 1.75 (see rustfmt.toml), while CI runs whatever
+    # stable is latest, where a check failure may not be reproducible locally. Report it
+    # without blocking the pipeline; pin the toolchain here if you want to enforce it.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # 仓库已统一 rustfmt（配置见 rustfmt.toml：放宽行长以保留既有紧凑排版）。
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+  scripts:
+    name: Shell syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: |
+          for script in scripts/*.sh; do
+            echo "::group::$script"
+            bash -n "$script"
+            echo "::endgroup::"
+          done
+
+  docker-runtime:
+    name: Runtime images build (Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 只验证 Dockerfile 能构建，不导出运行时（导出需要挂载宿主目录，本地已覆盖）。
+      # --platform 显式钉住 amd64：与 scripts/*.sh 保持一致，避免本地/缓存里同名
+      # ubuntu:24.04 被换成 arm64 后静默构建出另一个架构的镜像。
+      - name: Build runtime image targets
+        run: |
+          docker build --platform linux/amd64 --target runtime -t glibc-bundle-runtime:ci env/build
+          docker build --platform linux/amd64 --target runtime-appimage -t glibc-bundle-appimage:ci env/build

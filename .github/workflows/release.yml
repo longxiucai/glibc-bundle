@@ -1,0 +1,120 @@
+name: Release
+
+# 发布产物 = scripts/build.sh 那条链路的结果：先用 Docker 导出 glibc 运行时，再把它们
+# 在编译期内嵌进静态二进制。cargo 直接 build 出来的是动态链接、且内嵌 blob 为空的
+# 版本，不能当发布产物，所以这里复用同一个脚本，而不是在 workflow 里重拼一遍命令——
+# 拼第二遍就一定会和脚本漂移（曾经就是这里漏了 --platform / LC_ALL）。
+#
+# GLIBC_BUNDLE_TARGET=both 让一台 x86_64 runner 同时产出两个架构的构建器：
+# amd64 容器产 x86_64，qemu 模拟的 arm64 容器产 aarch64，两边内嵌的运行时/启动器集合一致。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # 产物要具备“在老 x86 机器上交叉打包 arm64 AppImage”的能力，所以两套架构的运行时都导出。
+  GLIBC_BUNDLE_TARGET: both
+  GLIBC_BUNDLE_TARGET_ARCHS: aarch64
+  GLIBC_BUNDLE_APPIMAGE_RUNTIME_AARCH64: env/runtime/ubuntu-24.04-aarch64-gui-common
+
+jobs:
+  build:
+    name: Static binaries (x86_64 + aarch64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # 干净 runner 上没有 binfmt 注册：arm64 镜像的构建（apt 跑的是 arm64 二进制）和
+      # 最后的 arm64 冒烟测试都依赖它。用官方 action 而不是自己跑 multiarch 容器。
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # 运行时目录由 apt 装出来（arm64 那两趟是 qemu 模拟，最慢），但它只跟 Dockerfile
+      # 和导出脚本有关，和源码无关，所以按这两者的哈希缓存。
+      - name: Cache exported runtimes
+        uses: actions/cache@v4
+        with:
+          path: env/runtime
+          key: runtime-${{ hashFiles('env/build/Dockerfile', 'scripts/export-*.sh') }}
+
+      - name: Build
+        run: ./scripts/build.sh
+
+      - name: Inspect artifacts
+        run: |
+          set -euo pipefail
+          ls -l target/release/glibc-bundle target/release/glibc-bundle-x86_64 \
+            target/release/glibc-bundle-aarch64 2>/dev/null || true
+          for pair in "glibc-bundle-x86_64 X86-64" "glibc-bundle-aarch64 AArch64"; do
+            set -- $pair
+            # LC_ALL=C 不能省：readelf 表头是本地化的，机器/ldd 输出同理。
+            machine=$(LC_ALL=C readelf -h "target/release/$1" | sed -n 's/^ *Machine: *//p')
+            case "$machine" in
+              *"$2"*) ;;
+              *) echo "$1 reports '$machine', expected $2" >&2; exit 1 ;;
+            esac
+            # 不能写成 `ldd | grep -q`：ldd 对静态可执行文件以 1 退出，而 step 开头是
+            # set -o pipefail，管道会整体失败（本地 both 模式实测踩过）。
+            output=$(LC_ALL=C ldd "target/release/$1" 2>&1 || true)
+            case "$output" in
+              *"not a dynamic executable"* | *"statically linked"*) ;;
+              *) echo "$1 is not statically linked: $output" >&2; exit 1 ;;
+            esac
+            echo "verified $1 ($machine, static)"
+          done
+
+      - name: Smoke test (x86_64)
+        run: |
+          set -euo pipefail
+          binary=target/release/glibc-bundle-x86_64
+          "$binary" --help
+          # 端到端：内嵌运行时必须真的能打包并跑起来，否则产物只是个大文件。
+          "$binary" build "$(command -v sleep)" /tmp/sleep.bundle
+          test -x /tmp/sleep.bundle
+          /tmp/sleep.bundle 0.1
+          "$binary" run /tmp/sleep.bundle 0.1
+
+      - name: Smoke test (aarch64)
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/arm64 -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            --entrypoint bash ubuntu:24.04 -c '
+              set -euo pipefail
+              binary=target/release/glibc-bundle-aarch64
+              "$binary" --help
+              "$binary" build "$(command -v sleep)" /tmp/sleep.bundle
+              test -x /tmp/sleep.bundle
+              /tmp/sleep.bundle 0.1
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glibc-bundle-linux
+          path: |
+            target/release/glibc-bundle-x86_64
+            target/release/glibc-bundle-aarch64
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: build
+    # workflow_dispatch 只用来验证构建链路（产物在 Artifacts 里下载），不发布；
+    # 否则手动的演练会在仓库里留下一个以分支名命名的 release。
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: glibc-bundle-linux
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/glibc-bundle-*
+          generate_release_notes: true
