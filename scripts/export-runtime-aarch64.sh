@@ -61,6 +61,7 @@ docker run --rm --platform linux/arm64 --network none \
     # 真机回归就是这么抓到的：aarch64 少了 .symver 固定，shim 绑到 dlsym@GLIBC_2.34，
     # 在 glibc 2.28 的 Kylin V10 aarch64 上任何脚本式 AppImage 都起不来。
     shim_max=$(LC_ALL=C objdump -T /runtime/lib/libgb_exec.so | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -1)
+    if [ -z "$shim_max" ]; then echo "cannot read GLIBC versions from /runtime/lib/libgb_exec.so" >&2; exit 1; fi
     if [ "$(printf "%s\n%s\n" "$shim_max" GLIBC_2.17 | sort -uV | tail -1)" != "GLIBC_2.17" ]; then
       echo "libgb_exec.so requires $shim_max but is preloaded by the host loader: it must" >&2
       echo "stay within GLIBC_2.17 or old hosts will refuse to start every bundle" >&2
