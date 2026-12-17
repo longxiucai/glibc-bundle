@@ -99,6 +99,7 @@ pub fn load_env() -> io::Result<BTreeMap<String, String>> {
 
 fn parse_env_file(path: &std::ffi::OsStr) -> io::Result<BTreeMap<String, String>> {
     let text = fs::read_to_string(path).map_err(|error| {
+        #[allow(unknown_lints, clippy::io_other_error)]
         io::Error::new(io::ErrorKind::Other, format!("cannot read config file {}: {error}", path.to_string_lossy()))
     })?;
     let mut values = BTreeMap::new();
@@ -190,6 +191,7 @@ fn cache_root(values: &BTreeMap<String, String>) -> PathBuf {
 
 fn create_cache(cache: &Path) -> io::Result<()> {
     fs::create_dir_all(cache).map_err(|error| {
+        #[allow(unknown_lints, clippy::io_other_error)]
         io::Error::new(io::ErrorKind::Other, format!("cannot create cache {}: {error}", cache.display()))
     })
 }
