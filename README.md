@@ -228,15 +228,23 @@ restoration, and symlink-escape safety.
 ## Limitations (honest)
 
 - **The primary, fully-tested target is an old x86_64 host** — the six regression AppImages
-  are x86_64 and were built and launched natively here. aarch64 is a secondary path.
-- **aarch64 is verified mechanically, not on real hardware.** On this x86_64 host, building an
-  aarch64 package yields an aarch64 launcher, `LOADER=lib/ld-linux-aarch64.so.1` and an
-  aarch64 glibc, and that bundle runs under `docker run --platform linux/arm64`. Two caveats:
-  the container is **qemu-user emulation**, not ARM silicon (it proves the architecture is
-  chosen and chained correctly, not GPU/driver behaviour), and the arm64 package used was a
-  **synthetic AppDir** with a real aarch64 payload, because no vendor arm64 AppImage was
-  available locally. The realistic deployment is the reverse of a cross-build: run the aarch64
-  build of `glibc-bundle` natively on the ARM desktop that has the old glibc.
+  are x86_64 and were built and launched natively here. aarch64 is covered too, but with
+  smaller packages.
+- **aarch64 is verified on real ARM silicon**, not only under qemu: a Kylin V10 (Sword)
+  aarch64 machine, kernel 4.19.90, **glibc 2.28**. There, the release binary
+  `glibc-bundle-aarch64` is statically linked and runs, a program needing `GLIBC_2.34` fails
+  natively and works once bundled (including a private `DT_NEEDED` library and the
+  `execvp`-re-exec child), and **two real upstream aarch64 AppImages** (appimagetool and
+  linuxdeploy, continuous builds) bundle and run. Cross-arch was also exercised in the
+  awkward direction: an x86_64 bundle produced *on that ARM machine* runs on an x86_64 host.
+  What is still **not** tested on ARM silicon: a large Electron/GPU arm64 application — the
+  arm64 GUI runtime's library set was built from x86_64 package names and only checked
+  mechanically, so treat heavyweight arm64 GUI apps as unverified.
+- **`LD_BIND_NOW=1` breaks the `LD_PRELOAD` shim on hosts older than glibc 2.34.** The shim
+  pins `dlsym` to the oldest version node its build platform exposes, which is `libc.so.6`
+  on Ubuntu 24.04; a pre-2.34 host defines that node in `libdl.so.2` instead, so the version
+  attribution only resolves under lazy binding (the default). Bundles run normally with the
+  loader's default binding, but do not force eager binding when launching one.
 - **This fixes a glibc/runtime version gap, not a missing graphics stack.** X11/Wayland,
   D-Bus, fonts, GPU drivers and services such as `usbmuxd` still have to exist on the host.
 - **AppImage support is best-effort by design.** Packages that mount themselves, require a

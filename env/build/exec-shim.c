@@ -11,12 +11,21 @@
 #include <unistd.h>
 
 /*
- * x86_64 上 glibc 2.34 把 dlsym 提升到了新版本号，直接引用会让 shim 依赖
- * GLIBC_2.34 而无法在旧宿主上预加载。这里固定回最早的 2.2.5 版本符号；
- * aarch64 基线只有一个 dlsym 版本，无需固定。
+ * glibc 2.34 把 dlopen/dlsym 从 libdl 并进了 libc，同时给它们加了新的版本节点；
+ * 直接引用会让 shim 依赖 GLIBC_2.34。而 shim 是要被 **宿主** loader 预加载的
+ * （AppRun 是 `#!/bin/sh` 脚本时，起脚本的是宿主 libc），旧宿主没有这个节点就会
+ * 当场失败：`version 'GLIBC_2.34' not found (required by libgb_exec.so)`。
+ * 所以两个架构都把 dlsym 钉回各自最老的版本节点：x86_64 是 2.2.5，
+ * aarch64 的基线版本节点是 2.17（该架构从 2.17 起，没有更早的）。
+ * 此前这里只处理了 __x86_64__，注释还断言“aarch64 只有一个版本、无需固定”——
+ * 错，arm 上的 shim 因此绑到了 2.34，在 glibc 2.28 的 Kylin V10 aarch64 真机上
+ * 打包任何脚本式 AppImage 都跑不起来。qemu 里跑不出来，因为模拟容器用的是
+ * Ubuntu 24.04 的 2.39，节点是齐的。
  */
 #if defined(__x86_64__)
 __asm__(".symver dlsym,dlsym@GLIBC_2.2.5");
+#elif defined(__aarch64__)
+__asm__(".symver dlsym,dlsym@GLIBC_2.17");
 #endif
 
 typedef int (*execve_fn)(const char *, char *const[], char *const[]);

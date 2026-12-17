@@ -121,6 +121,17 @@ export_one() {
       done
       loader=$(ldd --version | sed -n "1p" | grep -oE "[0-9.]+$")
       gcc -shared -fPIC -O2 /shim.c -o /runtime/lib/libgb_exec.so -Wl,--no-as-needed -ldl -Wl,--as-needed
+      # libgb_exec.so 是被**宿主** loader 预加载的（AppRun 是 #!/bin/sh 这类脚本时尤其），
+      # 所以它自己绝不能要求比老宿主更新的 glibc 版本：否则打包机上一路绿灯，
+      # 只有到了目标机上才表现为 version GLIBC_2.34 not found。
+      # 真机回归就是这么抓到的：aarch64 少了 .symver 固定，shim 绑到 dlsym@GLIBC_2.34，
+      # 在 glibc 2.28 的 Kylin V10 aarch64 上任何脚本式 AppImage 都起不来。
+      shim_max=$(LC_ALL=C objdump -T /runtime/lib/libgb_exec.so | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -1)
+      if [ "$(printf "%s\n%s\n" "$shim_max" GLIBC_2.17 | sort -uV | tail -1)" != "GLIBC_2.17" ]; then
+        echo "libgb_exec.so requires $shim_max but is preloaded by the host loader: it must" >&2
+        echo "stay within GLIBC_2.17 or old hosts will refuse to start every bundle" >&2
+        exit 1
+      fi
       cat > /runtime/manifest.txt <<MANIFEST
 FORMAT=1
 LOADER=lib/$LOADER_NAME
